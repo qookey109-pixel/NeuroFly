@@ -1,0 +1,67 @@
+name: NeuroFly random-maze release pilot
+on:
+  push:
+    branches: ['feature/random-maze-release-pilot']
+    paths:
+      - '.github/workflows/random-maze-pilot.yml'
+      - 'src/neurofly/random_release.py'
+permissions:
+  contents: read
+jobs:
+  pilot:
+    runs-on: ubuntu-latest
+    timeout-minutes: 26
+    env:
+      STONKFLY_DATA: /home/runner/.cache/neurofly/stonkfly
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: Read prepared dataset
+        id: dataset
+        uses: actions/cache/restore@v4
+        with:
+          path: /home/runner/.cache/neurofly/stonkfly
+          key: malecns-v1-${{ hashFiles('pyproject.toml') }}
+          fail-on-cache-miss: true
+      - name: Read existing fixed-maze checkpoint
+        uses: actions/cache/restore@v4
+        with:
+          path: runs/free-malecns
+          key: neurofly-v06-state-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: |
+            neurofly-v06-state-
+          fail-on-cache-miss: true
+      - name: Verify dependencies and isolated rollout
+        run: |
+          set -euo pipefail
+          python -m pip install -e '.[test,stonkfly]'
+          python -m neurofly host-preflight
+          sha256sum runs/free-malecns/brain.npz runs/free-malecns/brain.maze.json runs/free-malecns/brain.decoder.json > /tmp/brain-source.sha256
+          python -m neurofly.random_release --source-dir runs/free-malecns --pilot-dir runs/random-pilot
+          python -m neurofly.training --random-maze --steps 240 --playback-steps 240 --checkpoint runs/random-pilot/random-maze-brain.npz --receipt runs/random-pilot/random-maze-receipt.json
+          sha256sum -c /tmp/brain-source.sha256
+          python - <<'PY'
+          import json
+          from pathlib import Path
+          expected = 'neurofly-curriculum-v5-random-maze'
+          data = json.loads(Path('runs/random-pilot/random-maze-receipt.json').read_text())
+          assert data['curriculum_version'] == expected and data['live_published'] == 0
+          assert data['backend'] == 'malecns' and data['neural_activity_verified'] is True
+          maps = {}
+          for row in data['trajectory']:
+              assert row['action_overridden'] is False
+              maps[row['episode']] = [''.join('#' if c == '#' else '.' for c in line) for line in row['grid']]
+          assert maps
+          signatures = [tuple(layout) for layout in maps.values()]
+          assert all(a != b for a, b in zip(signatures, signatures[1:]))
+          print('RANDOM_MAZE_PILOT', 'episodes_observed=', len(maps), 'world_ticks=', data['world_states_seen'])
+          PY
+      - name: Save only the verified pilot receipt
+        if: success()
+        uses: actions/upload-artifact@v4
+        with:
+          name: neurofly-random-maze-pilot-receipt
+          path: runs/random-pilot/random-maze-receipt.json
+          retention-days: 2
