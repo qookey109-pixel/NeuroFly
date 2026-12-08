@@ -7,7 +7,8 @@ import time
 from pathlib import Path
 from typing import Any
 
-from .curriculum import CURRICULUM_VERSION, STAGES
+from .curriculum import CURRICULUM_VERSION, RANDOM_CURRICULUM_VERSION, STAGES
+from .random_release import verify_episode_layouts
 from .olfaction import DANGER_ORN_TYPE, FOOD_ORN_TYPE, OLFACTION_MODEL
 from .upstream import STONKFLY_COMMIT
 
@@ -131,10 +132,11 @@ def verify_receipt(receipt: dict[str, Any]) -> None:
     if schema == "neurofly-self-training-v3":
         if receipt.get("curriculum") is not True:
             raise ValueError("Self-training v3 must explicitly enable curriculum")
-        if receipt.get("curriculum_version") != CURRICULUM_VERSION:
+        version = receipt.get("curriculum_version")
+        if version not in {CURRICULUM_VERSION, RANDOM_CURRICULUM_VERSION}:
             raise ValueError("Self-training v3 curriculum version is not recognized")
         final_state = receipt.get("final_state") or {}
-        if final_state.get("curriculum_version") != CURRICULUM_VERSION:
+        if final_state.get("curriculum_version") != version:
             raise ValueError("Final state does not certify the curriculum version")
         try:
             stage = int(final_state.get("curriculum_stage"))
@@ -143,6 +145,8 @@ def verify_receipt(receipt: dict[str, Any]) -> None:
         if not 1 <= stage <= len(STAGES):
             raise ValueError("Final state curriculum stage is out of range")
         _verify_v3_olfaction(receipt, trajectory)
+        if version == RANDOM_CURRICULUM_VERSION:
+            verify_episode_layouts([*trajectory, final_state])
 
 
 def build_site_state(receipt: dict[str, Any]) -> dict[str, Any]:

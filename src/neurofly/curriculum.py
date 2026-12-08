@@ -5,9 +5,11 @@ from typing import Any
 
 from .goal_training import GoalMazeEnvironment
 from .olfaction import virtual_olfaction
+from .random_maze import randomized_layout, wall_signature
 
 
 CURRICULUM_VERSION = "neurofly-curriculum-v4"
+RANDOM_CURRICULUM_VERSION = "neurofly-curriculum-v5-random-maze"
 ACTION_AUTONOMY_POLICY = "neurofly-sensory-only-action-autonomy-v1"
 ANTI_STALL_POLICY = "neurofly-translational-stall-observation-v3"
 ANTI_STALL_STATIONARY_LIMIT = 2
@@ -38,10 +40,12 @@ STAGES: tuple[CurriculumStage, ...] = (
 class CurriculumMazeEnvironment(GoalMazeEnvironment):
     """Versioned training curriculum that preserves the same MaleCNS controller.
 
-    Every stage uses the canonical V0.5 19x14 maze, start position, food layout,
+    The fixed-layout baseline uses the canonical V0.5 19x14 maze, start position, food layout,
     turns and visual geometry. Difficulty changes only through predator count and
     authoritative world-clock speed. Stage progression depends only on verified
     maze clears, never wall-clock runtime or hand-authored action labels.
+    The isolated randomized mode keeps these stage contracts but regenerates
+    the maze and starting positions with a reproducible sequence.
 
     MaleCNS owns every locomotor action. The environment may observe stalls and
     provide sensory/reinforcement inputs, but it must never replace a decoded
@@ -49,7 +53,10 @@ class CurriculumMazeEnvironment(GoalMazeEnvironment):
     actions therefore remain identical by construction.
     """
 
-    def __init__(self, *, seed: int = 109) -> None:
+    def __init__(self, *, seed: int = 109, random_maze: bool = False) -> None:
+        self.random_maze = random_maze
+        self.curriculum_version = RANDOM_CURRICULUM_VERSION if random_maze else CURRICULUM_VERSION
+        self._previous_walls = None
         self.curriculum_stage = 1
         self.stage_clear_counts = {str(stage.number): 0 for stage in STAGES}
         self.stage_history: list[dict[str, Any]] = []
@@ -61,7 +68,6 @@ class CurriculumMazeEnvironment(GoalMazeEnvironment):
         self.last_action_overridden = False
         self.last_override_reason: str | None = None
         super().__init__(seed=seed)
-        self._apply_stage_layout()
 
     @property
     def stage(self) -> CurriculumStage:
@@ -118,7 +124,14 @@ class CurriculumMazeEnvironment(GoalMazeEnvironment):
         self.enemies = current
 
     def _apply_stage_layout(self) -> None:
-        """Rebuild the exact canonical maze and vary only predator pressure."""
+        """Set the stage layout without altering how the controller acts."""
+        if self.random_maze:
+            self.grid, self.fly, spawns = randomized_layout(
+                self._make_grid(), self.rng, self._previous_walls
+            )
+            self.enemies = spawns[:self.stage.enemy_count]
+            self._previous_walls = wall_signature(self.grid)
+            return
         self.grid = self._make_grid()
         self.fly = {"x": 1, "y": 1, "dir": "RIGHT"}
 
@@ -199,9 +212,10 @@ class CurriculumMazeEnvironment(GoalMazeEnvironment):
 
     def restore(self, payload: dict[str, Any]) -> None:
         source_curriculum = payload.get("curriculum_version")
-        same_curriculum = source_curriculum == CURRICULUM_VERSION
+        if self.random_maze != (source_curriculum == RANDOM_CURRICULUM_VERSION):
+            raise ValueError("Random and fixed maze checkpoint versions must not be mixed")
         sensory_only_compatible = source_curriculum in {
-            CURRICULUM_VERSION,
+            self.curriculum_version,
             "neurofly-curriculum-v3",
         }
         empty_enemies = payload.get("enemies") == []
@@ -237,7 +251,12 @@ class CurriculumMazeEnvironment(GoalMazeEnvironment):
             self.last_applied_action = self.last_raw_action
             self.last_action_overridden = False
             self.last_override_reason = None
-            self._ensure_stage_enemies()
+            if self.random_maze:
+                if len(self.enemies) != self.stage.enemy_count:
+                    raise ValueError("Random maze checkpoint has the wrong predator count")
+                self._previous_walls = wall_signature(self.grid)
+            else:
+                self._ensure_stage_enemies()
             # The superclass already restored exact grid/fly/RNG state. Only the
             # predator floor is repaired when an older checkpoint had no enemy.
             return
@@ -258,7 +277,7 @@ class CurriculumMazeEnvironment(GoalMazeEnvironment):
         stage = self.stage
         data.update(
             {
-                "curriculum_version": CURRICULUM_VERSION,
+                "curriculum_version": self.curriculum_version,
                 "curriculum_stage": stage.number,
                 "curriculum_stage_name": stage.name,
                 "curriculum_stage_clears": self.stage_clear_counts[str(stage.number)],
@@ -294,7 +313,7 @@ class CurriculumMazeEnvironment(GoalMazeEnvironment):
         data = super().persistence_snapshot()
         data.update(
             {
-                "curriculum_version": CURRICULUM_VERSION,
+                "curriculum_version": self.curriculum_version,
                 "curriculum_stage": self.curriculum_stage,
                 "stage_clear_counts": dict(self.stage_clear_counts),
                 "stage_history": [dict(item) for item in self.stage_history],

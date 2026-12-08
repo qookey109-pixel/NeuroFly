@@ -1,0 +1,2 @@
+# Production random maze
+The frozen-state pilot was verified in GitHub Actions 48050333852, including two real MaleCNS episodes on different maps. Restore the v5 cache first and import only a copy of v4 if missing. Preserve old evidence, fail closed on incomplete state, accept only verified v5 publication with a demonstrated episode transition on initial publication, and defer the live relay until a v5 snapshot is on the release branch. Leave site layout and food rules unchanged. Verify via GitHub Actions, original Pages snapshot and live relay independently.

@@ -37,15 +37,15 @@ jobs:
     timeout-minutes: 330
     env:
       STONKFLY_DATA: /home/runner/.cache/neurofly/stonkfly
-      NEUROFLY_STATE: runs/free-malecns
-      CHECKPOINT: runs/free-malecns/brain.npz
-      RECEIPT: runs/free-malecns/self-training-receipt.json
+      NEUROFLY_STATE: runs/random-production
+      CHECKPOINT: runs/random-production/random-maze-brain.npz
+      RECEIPT: runs/random-production/random-maze-receipt.json
       NEUROFLY_LIVE_RELAY_URL: https://neurofly-curriculum-relay.onrender.com
 
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: main
+          ref: ${{ github.sha }}
 
       - uses: actions/setup-python@v5
         with:
@@ -64,32 +64,69 @@ jobs:
           path: /home/runner/.cache/neurofly/stonkfly
           key: malecns-v1-${{ hashFiles('pyproject.toml') }}
 
-      - name: Restore V0.6 state or migrate latest V0.5 state
+      - name: Restore dedicated random-maze state
+        id: random-state
+        uses: actions/cache/restore@v4
+        with:
+          path: runs/random-production
+          key: neurofly-v5-random-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: |
+            neurofly-v5-random-
+
+      - name: Read the prior fixed state only for first migration
+        id: fixed-state
+        if: ${{ steps.random-state.outputs.cache-matched-key == '' }}
         uses: actions/cache/restore@v4
         with:
           path: runs/free-malecns
           key: neurofly-v06-state-${{ github.run_id }}-${{ github.run_attempt }}
           restore-keys: |
             neurofly-v06-state-
-            neurofly-state-
+          fail-on-cache-miss: true
 
       - name: Install pinned Stonkfly integration
         run: python -m pip install -e '.[test,stonkfly]'
 
       - name: Prepare and verify MaleCNS
         run: |
-          mkdir -p "$STONKFLY_DATA" "$NEUROFLY_STATE"
+          mkdir -p "$STONKFLY_DATA"
           python -m stonkfly prepare
           python -m neurofly brain-status
-          python -m neurofly host-preflight | tee "$NEUROFLY_STATE/preflight.json"
+          set -o pipefail
+          python -m neurofly host-preflight | tee /tmp/neurofly-preflight.json
+
+      - name: Migrate only a copy and keep old caches untouched
+        if: ${{ steps.random-state.outputs.cache-matched-key == '' }}
+        run: |
+          python - <<'PY'
+          import json
+          from neurofly.curriculum import RANDOM_CURRICULUM_VERSION
+          state = json.load(open('site/malecns-state.json'))
+          if state.get('curriculum_version') == RANDOM_CURRICULUM_VERSION:
+              raise RuntimeError("Verified v5 state exists but its checkpoint cache is missing. Do not migrate v4 again.")
+          PY
+          python -m neurofly.random_release --source-dir runs/free-malecns --pilot-dir "$NEUROFLY_STATE"
+
+      - name: Verify complete v5 checkpoint
+        run: |
+          test -s "$CHECKPOINT"
+          test -s "${CHECKPOINT%.npz}.maze.json"
+          test -s "${CHECKPOINT%.npz}.decoder.json"
+          cp /tmp/neurofly-preflight.json "$NEUROFLY_STATE/preflight.json"
 
       - name: Let MaleCNS train through staged curriculum
         id: train
         env:
           INPUT_STEPS: ${{ github.event_name == 'workflow_dispatch' && inputs.steps || '5000' }}
         run: |
+          FLAGS=()
+          if python -c 'import json,sys; from neurofly.curriculum import RANDOM_CURRICULUM_VERSION as version; d=json.load(open("site/malecns-state.json")); sys.exit(not (d.get("verified") is True and d.get("curriculum_version")==version))'; then
+            FLAGS+=(--verified-random-live)
+          elif [[ "${{ github.event_name }}" == push ]]; then
+            INPUT_STEPS=600
+          fi
           python -m neurofly.training \
-            --curriculum \
+            --random-maze "${FLAGS[@]}" \
             --steps "$INPUT_STEPS" \
             --playback-steps 240 \
             --checkpoint "$CHECKPOINT" \
@@ -98,13 +135,13 @@ jobs:
       # Persistence is part of the runtime authority. Save it immediately after
       # a successful neural run so a later site-state/publish failure can never
       # strand the continuous brain on a dead runner.
-      - name: Save isolated V0.6 brain and curriculum state
+      - name: Save dedicated v5 brain and curriculum state
         id: state-cache
         if: ${{ always() && steps.train.outcome == 'success' }}
         uses: actions/cache/save@v4
         with:
-          path: runs/free-malecns
-          key: neurofly-v06-state-${{ github.run_id }}-${{ github.run_attempt }}
+          path: runs/random-production
+          key: neurofly-v5-random-${{ github.run_id }}-${{ github.run_attempt }}
 
       - name: Summarize Stage 2 behavior
         id: behavior-summary
@@ -124,6 +161,20 @@ jobs:
         if: ${{ always() && steps.train.outcome == 'success' }}
         continue-on-error: true
         run: |
+          python - <<'PY'
+          import json
+          import os
+          from neurofly.curriculum import RANDOM_CURRICULUM_VERSION
+          from neurofly.random_release import verify_episode_layouts
+          previous = json.load(open('site/malecns-state.json'))
+          receipt = json.load(open(os.environ['RECEIPT']))
+          first = previous.get('curriculum_version') != RANDOM_CURRICULUM_VERSION
+          if first:
+              assert receipt['live_published'] == 0
+          print('RANDOM_EPISODES_GATE_PASS', verify_episode_layouts(
+              receipt['trajectory'] + [receipt['final_state']], require_transition=first
+          ))
+          PY
           python -m neurofly publish-site-state \
             --receipt "$RECEIPT" \
             --output site/malecns-state.json
@@ -135,7 +186,7 @@ jobs:
           assert state['source_receipt_schema'] == 'neurofly-self-training-v3'
           assert state['goal'] == 'maze_cleared'
           assert state['curriculum'] is True
-          assert state['curriculum_version'] == 'neurofly-curriculum-v4'
+          assert state['curriculum_version'] == 'neurofly-curriculum-v5-random-maze'
           assert state['olfaction_model'] == 'neurofly-virtual-olfaction-v4'
           assert int(state['world_states_seen']) > 0
           assert state['trajectory']
@@ -244,7 +295,7 @@ jobs:
           stage = int(final['curriculum_stage'])
           assert 1 <= stage <= 4
           assert final['curriculum_stage_name']
-          assert final['curriculum_version'] == 'neurofly-curriculum-v4'
+          assert final['curriculum_version'] == 'neurofly-curriculum-v5-random-maze'
           assert int(final.get('total_world_ticks', 0)) > 0
           assert final.get('olfaction', {}).get('model') == 'neurofly-virtual-olfaction-v4'
           assert final.get('action_autonomy_policy') == 'neurofly-sensory-only-action-autonomy-v1'
@@ -278,7 +329,7 @@ jobs:
           if stage == 4:
               assert float(final['curriculum_world_tick_seconds']) == 0.4
           print(
-              'CURRICULUM_V4_SENSORY_ONLY_GATE_PASS',
+              'CURRICULUM_V5_RANDOM_SENSORY_ONLY_GATE_PASS',
               state['source_receipt_sha256'],
               'stage=', stage,
               'stage_name=', final['curriculum_stage_name'],
@@ -399,11 +450,11 @@ jobs:
         if: ${{ always() && steps.train.outcome == 'success' }}
         uses: actions/upload-artifact@v4
         with:
-          name: neurofly-v06-curriculum-${{ github.run_id }}-${{ github.run_attempt }}
+          name: neurofly-v5-random-${{ github.run_id }}-${{ github.run_attempt }}
           path: |
-            runs/free-malecns/preflight.json
-            runs/free-malecns/self-training-receipt.json
-            runs/free-malecns/behavior-summary.json
+            runs/random-production/preflight.json
+            runs/random-production/random-maze-receipt.json
+            runs/random-production/behavior-summary.json
             site/malecns-state.json
             site/clear-history.json
           if-no-files-found: warn
