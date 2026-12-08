@@ -279,3 +279,19 @@ pytest -q
 ```
 
 The optional Stonkfly dependency is pinned to the reviewed upstream commit rather than following upstream `main` automatically.
+
+### Isolated random maze per episode
+
+The standard curriculum still uses the fixed map. The randomized variant uses a
+fresh connected 19×14 layout on each new episode (including after capture or a
+clear), with randomized fly and predator starting positions. On resume it
+preserves the existing episode exactly; the seed and persisted RNG let the next
+episode be reproduced. Predator count, world timing, food count, and rewards
+stay the same. Checkpoints and receipts are intentionally separate; the variant
+does not publish to the production live relay.
+
+```sh
+python -m neurofly.training --random-maze --steps 1200 --seed 109 \
+  --checkpoint runs/random-maze/random-maze-brain.npz \
+  --receipt runs/random-maze/random-maze-receipt.json
+```

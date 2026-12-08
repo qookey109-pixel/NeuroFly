@@ -11,7 +11,7 @@ from pathlib import Path
 from typing import Any
 
 from .brain_runtime import MaleCNSBrain
-from .curriculum import CURRICULUM_VERSION, CurriculumMazeEnvironment
+from .curriculum import RANDOM_CURRICULUM_VERSION, CurriculumMazeEnvironment
 from .goal_training import GoalMazeSession
 from .live_relay import GitHubOIDCLivePublisher
 from .olfaction import OLFACTION_MODEL
@@ -229,6 +229,7 @@ def run_self_training(
     playback_steps: int = 240,
     world_tick_seconds: float = 0.5,
     curriculum: bool = False,
+    random_maze: bool = False,
 ) -> dict[str, Any]:
     if steps < 1:
         raise ValueError("steps must be >= 1")
@@ -236,6 +237,18 @@ def run_self_training(
         raise ValueError("playback_steps must be >= 1")
     if world_tick_seconds <= 0:
         raise ValueError("world_tick_seconds must be > 0")
+
+    checkpoint, receipt = Path(checkpoint), Path(receipt)
+    if random_maze:
+        curriculum = True
+        if checkpoint.name != "random-maze-brain.npz" or receipt.name != "random-maze-receipt.json":
+            raise ValueError("Use isolated random-maze-brain.npz and random-maze-receipt.json paths")
+        state_path = checkpoint.with_suffix(".maze.json")
+        if checkpoint.exists() or state_path.exists():
+            if not (checkpoint.is_file() and state_path.is_file()):
+                raise ValueError("Random maze checkpoint requires both brain and maze state")
+            if json.loads(state_path.read_text()).get("curriculum_version") != RANDOM_CURRICULUM_VERSION:
+                raise ValueError("Random and fixed maze checkpoint versions must not be mixed")
 
     preflight = collect_preflight()
     if not preflight["ready"]:
@@ -247,11 +260,9 @@ def run_self_training(
             "Use a larger host or explicitly pass --allow-low-memory."
         )
 
-    checkpoint = Path(checkpoint)
-    receipt = Path(receipt)
     started = time.time()
     brain = MaleCNSBrain(checkpoint=checkpoint)
-    environment = CurriculumMazeEnvironment(seed=seed) if curriculum else None
+    environment = CurriculumMazeEnvironment(seed=seed, random_maze=random_maze) if curriculum else None
     session = GoalMazeSession(
         brain,
         checkpoint=checkpoint,
@@ -259,7 +270,7 @@ def run_self_training(
         world_tick_seconds=world_tick_seconds,
         environment=environment,
     )
-    live = GitHubOIDCLivePublisher.from_environment()
+    live = None if random_maze else GitHubOIDCLivePublisher.from_environment()
     pump = LiveStatePump(live)
     clears_before = session.environment.total_clears
     observations: list[dict[str, Any]] = []
@@ -432,6 +443,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--playback-steps", type=int, default=240)
     parser.add_argument("--world-tick-seconds", type=float, default=0.5)
     parser.add_argument("--curriculum", action="store_true")
+    parser.add_argument("--random-maze", action="store_true", help="Use separate checkpoints and disable live publishing")
     parser.add_argument("--allow-low-memory", action="store_true")
     return parser
 
@@ -446,6 +458,7 @@ def main(argv: list[str] | None = None) -> int:
         playback_steps=args.playback_steps,
         world_tick_seconds=args.world_tick_seconds,
         curriculum=args.curriculum,
+        random_maze=args.random_maze,
         allow_low_memory=args.allow_low_memory,
     )
     final_state = result["final_state"]
