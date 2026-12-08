@@ -1,0 +1,46 @@
+name: NeuroFly v5 food scent A/B
+on:
+  push:
+    branches: ['feature/v5-food-scent-ab']
+    paths:
+      - '.github/workflows/food-contrast-v5-pilot.yml'
+      - 'src/neurofly/food_odor_ab.py'
+permissions:
+  contents: read
+jobs:
+  compare:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    env:
+      STONKFLY_DATA: /home/runner/.cache/neurofly/stonkfly
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: Read prepared neural dataset
+        uses: actions/cache/restore@v4
+        with:
+          path: /home/runner/.cache/neurofly/stonkfly
+          key: malecns-v1-${{ hashFiles('pyproject.toml') }}
+          fail-on-cache-miss: true
+      - name: Read a shared baseline from the v5 checkpoint cache
+        uses: actions/cache/restore@v4
+        with:
+          path: runs/random-production
+          key: neurofly-v5-random-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: |
+            neurofly-v5-random-
+          fail-on-cache-miss: true
+      - name: Compare food scent contrast from frozen v5 baseline
+        run: |
+          python -m pip install -e '.[test,stonkfly]'
+          python -m neurofly host-preflight
+          python -m neurofly.food_odor_ab --random-maze --steps 600 --source-dir runs/random-production --work-dir runs/food-ab
+      - name: Retain only the comparison report
+        if: success()
+        uses: actions/upload-artifact@v4
+        with:
+          name: neurofly-v5-food-scent-comparison
+          path: runs/food-ab/report.json
+          retention-days: 2
