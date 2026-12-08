@@ -52,7 +52,8 @@
   const LIVE_RELAY = 'https://neurofly-curriculum-relay.onrender.com/events';
   const LIVE_SILENCE_MS = 3000;
   const LIVE_RECONNECT_MS = 15000;
-  const FALLBACK_REFRESH_MS = 60000;
+  const FALLBACK_REFRESH_MS = 30000;
+  const FALLBACK_RETRY_FLOOR_MS = 12000;
 
   let currentView = null;
   let currentEvent = null;
@@ -62,6 +63,8 @@
   let liveSource = null;
   let liveSequence = -1;
   let liveSeen = false;
+  let fallbackRequestedAt = -Infinity;
+  let fallbackInFlight = false;
   let flashUntil = 0;
   let flashText = '';
   let totalClockBase = 0;
@@ -458,6 +461,36 @@
       : `顯示最近已驗證狀態 · 第 ${view.episode} 局 · 等待即時資料`;
   }
 
+  function hasFreshLive() {
+    return liveSeen && Date.now() - lastLiveStateAt < LIVE_SILENCE_MS;
+  }
+
+  function olderThanShown(view) {
+    if (!currentView) return false;
+    const random = 'neurofly-curriculum-v5-random-maze';
+    if (currentView.curriculum_version === random && view.curriculum_version !== random) return true;
+    for (const field of ['total_ticks', 'total_world_ticks', 'episode']) {
+      const previous = Number(currentView[field]);
+      const next = Number(view[field]);
+      if (Number.isFinite(previous) && Number.isFinite(next) && next !== previous) return next < previous;
+    }
+    return false;
+  }
+
+  function markLiveUnavailable(message) {
+    liveSeen = false;
+    if (currentView) {
+      ui.badge.textContent = 'MALECNS · 最近驗證狀態';
+      setConnection('waiting', '最近驗證狀態');
+      ui.status.textContent = `${message} · 顯示最近已驗證狀態 · 第 ${currentView.episode} 局`;
+    } else {
+      setConnection('waiting', message);
+      ui.status.textContent = message;
+    }
+    renderTotalClock();
+    void loadFallback();
+  }
+
   function clearLiveWatchdog() {
     clearTimeout(liveWatchdogTimer);
     liveWatchdogTimer = null;
@@ -479,8 +512,8 @@
         liveSource.close();
         liveSource = null;
       }
-      setConnection('waiting', '即時資料逾時');
-      ui.status.textContent = '即時資料逾時 · 正在重新連線到 MaleCNS relay…';
+      clearTimeout(liveSilenceTimer);
+      markLiveUnavailable('即時資料逾時，正在重連');
       scheduleLiveReconnect(250);
     }, LIVE_RECONNECT_MS);
   }
@@ -488,7 +521,7 @@
   function showLiveState(event) {
     const view = event?.state;
     if (event?.schema !== 'neurofly-live-state-v1' || event?.verified !== true || event?.backend !== 'malecns') return;
-    if (!neuralStateIsVerified(view)) return;
+    if (!neuralStateIsVerified(view) || olderThanShown(view)) return;
     const seq = Number(event.relay_sequence ?? event.sequence ?? -1);
     if (Number.isFinite(seq) && seq <= liveSequence) return;
 
@@ -503,29 +536,35 @@
     renderState(view, event, { live: true });
 
     liveSilenceTimer = setTimeout(() => {
-      renderTotalClock();
-      setConnection('waiting', '等待下一個神經狀態');
-      ui.status.textContent = `等待下一個已驗證狀態 · MaleCNS 可能正在運算 · 第 ${currentView?.episode || '—'} 局`;
+      markLiveUnavailable('等待下一筆即時資料');
     }, LIVE_SILENCE_MS);
   }
 
   async function loadFallback() {
+    if (hasFreshLive() || fallbackInFlight || Date.now() - fallbackRequestedAt < FALLBACK_RETRY_FLOOR_MS) return;
+    fallbackInFlight = true;
+    fallbackRequestedAt = Date.now();
     try {
-      const response = await fetch(`./malecns-state.json?t=${Date.now()}`, { cache: 'no-store' });
+      const response = await fetch(`./malecns-state.json?t=${Date.now()}`, {
+        cache: 'no-store', signal: AbortSignal.timeout(8000),
+      });
       if (!response.ok) return;
       const payload = await response.json();
-      if (!payloadIsVerified(payload) || liveSeen) return;
+      if (!payloadIsVerified(payload) || hasFreshLive()) return;
       const trajectory = Array.isArray(payload.trajectory) ? payload.trajectory : [];
       const view = payload.final_state || trajectory[trajectory.length - 1];
+      if (olderThanShown(view)) return;
       currentView = view;
       currentEvent = null;
       renderState(view, null, { live: false });
       setConnection('waiting', '最近驗證狀態');
     } catch (_) {
-      if (!liveSeen) {
+      if (!currentView && !hasFreshLive()) {
         setConnection('offline', '備援資料讀取失敗');
         ui.status.textContent = '目前無法讀取備援狀態 · 持續嘗試即時連線';
       }
+    } finally {
+      fallbackInFlight = false;
     }
   }
 
@@ -538,8 +577,7 @@
     if (manual) {
       liveSequence = -1;
       liveSeen = false;
-      setConnection('waiting', '正在重新連線');
-      ui.status.textContent = '正在重新建立 MaleCNS 即時連線…';
+      markLiveUnavailable('正在重新連線');
     }
 
     const source = new EventSource(LIVE_RELAY);
@@ -557,7 +595,7 @@
     source.onopen = () => {
       if (source !== liveSource) return;
       armLiveWatchdog();
-      if (!liveSeen) {
+      if (!currentView && !liveSeen) {
         ui.badge.textContent = 'MALECNS · 即時連線已建立';
         setConnection('waiting', '連線已建立');
         ui.status.textContent = '即時連線已建立 · 等待已驗證的 MaleCNS 狀態';
@@ -569,8 +607,8 @@
       source.close();
       liveSource = null;
       clearLiveWatchdog();
-      setConnection('offline', '即時連線重連中');
-      ui.status.textContent = liveSeen ? '即時連線中斷 · 正在重新連接…' : '尚未取得即時資料 · 正在重新連接…';
+      clearTimeout(liveSilenceTimer);
+      markLiveUnavailable('即時連線中斷，正在重連');
       scheduleLiveReconnect(1000);
     };
   }
@@ -583,5 +621,5 @@
   loadFallback();
   connectLive();
   setInterval(renderTotalClock, 250);
-  setInterval(() => { if (!liveSeen) loadFallback(); }, FALLBACK_REFRESH_MS);
+  setInterval(loadFallback, FALLBACK_REFRESH_MS);
 })();
