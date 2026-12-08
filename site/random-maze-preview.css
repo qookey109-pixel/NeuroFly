@@ -1,0 +1,11 @@
+.maze-preview{margin:1rem 0;padding:clamp(1rem,3vw,1.75rem);background:#10221f;border:1px solid #396458;border-radius:18px;color:#e5f5ed}
+.maze-preview-head{display:flex;align-items:center;justify-content:space-between;gap:1rem;margin-bottom:1rem;flex-wrap:wrap}
+.maze-preview h2,.maze-preview h3{margin:.25rem 0}.maze-preview h2{font-size:clamp(1.3rem,3vw,1.9rem)}
+.maze-preview-badge{font-size:.82rem;font-weight:700;color:#b5e1ce}.maze-preview button{border-radius:10px;border:0;color:#12231a;background:#c8f982;padding:.65rem 1.1rem;min-height:44px;font:inherit;font-weight:700;cursor:pointer}
+.maze-preview button:focus-visible{outline:3px solid #fff;outline-offset:4px}
+.maze-preview-body{display:grid;grid-template-columns:minmax(0,1.5fr) minmax(0,1fr);gap:clamp(.8rem,3vw,1.55rem)}
+#maze-preview-board{display:block;width:100%;height:auto;border-radius:10px;background:#061712}
+.maze-preview-notes p,#maze-preview-round{color:#bed8ce;line-height:1.55;font-size:.95rem}
+.maze-preview table{width:100%;border-collapse:collapse;font-variant-numeric:tabular-nums}
+.maze-preview :is(th,td){padding:.45rem;border-bottom:1px solid #396458;text-align:start}
+@media(max-width:700px){.maze-preview-body{grid-template-columns:minmax(0,1fr)}}

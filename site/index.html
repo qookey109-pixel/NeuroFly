@@ -11,6 +11,7 @@
   <link rel="stylesheet" href="hud.css?v=hud-console-1" />
   <link rel="stylesheet" href="hud-safe.css?v=hud-safe-1" />
   <link rel="stylesheet" href="interface-v2.css?v=interface-v2-4" />
+  <link rel="stylesheet" href="random-maze-preview.css?v=1" />
 </head>
 <body>
   <main class="stage hud-stage">
@@ -27,6 +28,24 @@
         <button id="reconnectLive" type="button" class="reconnect-button">重新連線</button>
       </div>
     </header>
+
+    <section id="random-maze-preview" class="maze-preview" aria-labelledby="maze-preview-title">
+      <div class="maze-preview-head">
+        <div><span class="maze-preview-badge">規則試看 · 非即時訓練</span><h2 id="maze-preview-title">新版隨機迷宮</h2></div>
+        <button id="maze-preview-next" type="button" disabled>下一局 ↻</button>
+      </div>
+      <div class="maze-preview-body">
+        <div><canvas id="maze-preview-board" width="570" height="420" role="img" aria-label="新版迷宮、蒼蠅與追兵的出生位置"></canvas>
+          <p id="maze-preview-round" aria-live="polite"></p></div>
+        <div class="maze-preview-notes"><h3>這局的食物氣味</h3>
+          <p>同一個出生點，比較蒼蠅左右兩側聞到的氣味強度。左右差最多放大 25%，平均強度不變。</p>
+          <table><thead><tr><th scope="col">規則</th><th scope="col">左側</th><th scope="col">右側</th></tr></thead>
+          <tbody><tr><th scope="row">原本</th><td id="maze-odor-old-left">—</td><td id="maze-odor-old-right">—</td></tr>
+          <tr><th scope="row">加大左右差</th><td id="maze-odor-new-left">—</td><td id="maze-odor-new-right">—</td></tr></tbody></table>
+          <p>綠色是蒼蠅，紅色是追兵。按「下一局」切換生成樣本。下方即時區仍使用正式固定迷宮，試看不計入訓練。</p>
+        </div>
+      </div>
+    </section>
 
     <section class="hud-layout" aria-label="NeuroFly MaleCNS 自我訓練迷宮">
       <section class="arena-column" aria-label="迷宮與主要狀態">
@@ -211,5 +230,7 @@
   <script src="app.js?v=entity-visibility-1"></script>
   <script src="glance.js?v=hud-safe-1"></script>
   <script src="all-clear-history.js?v=c60c108b"></script>
+  <script src="random-maze-examples.js?v=1"></script>
+  <script src="random-maze-preview.js?v=1"></script>
 </body>
 </html>
